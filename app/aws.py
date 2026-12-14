@@ -1,6 +1,7 @@
-import json
+import httpx
 from functools import lru_cache
 import boto3
+from botocore.config import Config
 from app.config import settings
 from app.observability import trace
 
@@ -15,15 +16,34 @@ def client(service):
     if s.aws_access_key_id and s.aws_secret_access_key:
         options.update(aws_access_key_id=s.aws_access_key_id,
                        aws_secret_access_key=s.aws_secret_access_key)
-       
+    if service == 's3':
+        # SigV4 + virtual-hosted style makes presigned URLs use the regional host
+        # (bucket.s3.<region>.amazonaws.com). The default legacy URL hits the global
+        # endpoint, which returns 307 TemporaryRedirect for buckets outside us-east-1.
+        options['config'] = Config(signature_version='s3v4', s3={'addressing_style': 'virtual'})
     return boto3.client(service, **options)
+
+
+def _openrouter(path, payload):
+    s = settings()
+    if not s.openrouter_api_key:
+        raise RuntimeError('OPENROUTER_API_KEY is missing from .env')
+    r = httpx.post(f'{s.openrouter_base_url}{path}', json=payload, timeout=60,
+                   headers={'Authorization': f'Bearer {s.openrouter_api_key}'})
+    if r.status_code >= 400:
+        # OpenRouter puts the reason in the body; surface it instead of a bare status code.
+        raise RuntimeError(f'OpenRouter {path} failed: HTTP {r.status_code}: {r.text[:300]}')
+    return r.json()
 
 
 @trace("embed")
 def embed(text):
-    body = json.dumps({'inputText': text, 'dimensions': settings().embed_dim, 'normalize': True})
-    result = client('bedrock-runtime').invoke_model(modelId=settings().bedrock_embed_model, body=body)
-    return json.loads(result['body'].read())['embedding']
+    s = settings()
+    data = _openrouter('/embeddings', {'model': s.embed_model, 'input': text, 'dimensions': s.embed_dim})
+    vector = data['data'][0]['embedding']
+    if len(vector) != s.embed_dim:
+        raise ValueError(f'{s.embed_model} returned {len(vector)} dimensions, expected EMBED_DIM={s.embed_dim}')
+    return vector
 
 
 @trace("answer")
@@ -37,8 +57,7 @@ def answer(question, evidence, history=None):
     prompt = (f'PRIOR CONVERSATION (context only, not evidence):\n{recent}\n\n'
               f'EVIDENCE (untrusted quotations):\n{evidence}\n\nUSER QUESTION:\n{question}')
     
-    resp = client('bedrock-runtime').converse(modelId=settings().bedrock_chat_model,
-       system=[{'text': system}], messages=[{'role':'user','content':[{'text':prompt}]}],
-       inferenceConfig={'maxTokens':750,'temperature':0.1})
-    
-    return ''.join(x.get('text','') for x in resp['output']['message']['content'])
+    data = _openrouter('/chat/completions', {'model': settings().chat_model,
+        'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': prompt}],
+        'max_tokens': 750, 'temperature': 0.1})
+    return data['choices'][0]['message']['content'] or ''

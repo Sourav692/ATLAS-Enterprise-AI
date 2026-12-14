@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+.venv
+.git
+.github
+.claude
+.remember
+.vscode
+docs
+test
+**/__pycache__
+*.pyc
+*.session.sql

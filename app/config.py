@@ -9,8 +9,11 @@ class Settings(BaseSettings):
     aws_secret_access_key:str=''
     s3_bucket:str=''
     database_url:str=''  # Render PostgreSQL External Database URL
-    bedrock_embed_model:str='amazon.titan-embed-text-v2:0'
-    bedrock_chat_model:str='amazon.nova-lite-v1:0'
+    # OpenRouter (OpenAI-compatible) for embeddings and chat. AWS is used only for S3.
+    openrouter_api_key:str=''
+    openrouter_base_url:str='https://openrouter.ai/api/v1'
+    embed_model:str='openai/text-embedding-3-small'  # must return embed_dim vectors
+    chat_model:str='amazon/nova-lite-v1'
     embed_dim:int=1024
     max_upload_bytes:int=10485760
     pinecone_api_key:str=''
